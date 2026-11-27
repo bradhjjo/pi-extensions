@@ -1,71 +1,35 @@
 import { AssistantMessageComponent, CustomEditor, type ExtensionAPI, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { Markdown, MouseRegion, Spacer, Text, truncateToWidth } from "@earendil-works/pi-tui";
 
-// --- Shimmer Configuration Constants ---
-type ShimmerTheme = "claude" | "codex";
-const THEME: ShimmerTheme = "claude";
-const INTERVAL_MS = 55;
-const WAVE_RADIUS = 2.5;
-const WAVE_STEP = 0.6;
-const PAUSE_STEPS = Math.round(1000 / INTERVAL_MS); // ~1s pause (18 steps = 990ms)
-const PULSE_STEPS = 14;                              // ~770ms smooth global pulse
-const PULSE_MAX_FACTOR = 0.45;                       // Subtle global shimmer peak factor
-const VERB_INTERVAL_MS = 9000;
-
-interface RGB {
-	r: number;
-	g: number;
-	b: number;
-}
-
-const THEMES: Record<ShimmerTheme, { base: RGB; highlight: RGB }> = {
-	claude: {
-		base: { r: 217, g: 119, b: 87 },       // Terracotta / coral orange (#D97757)
-		highlight: { r: 255, g: 250, b: 242 }, // Bright ivory
-	},
-	codex: {
-		base: { r: 140, g: 140, b: 140 },      // Muted gray
-		highlight: { r: 255, g: 255, b: 255 }, // Pure white
-	},
-};
-
-function stripAnsi(text: string): string {
-	return text.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, "").replace(/\x1b\][^\x07]*\x07/g, "");
-}
-
-function renderShimmer(text: string, wavePos: number | null, uniformFactor = 0): string {
-	const plain = stripAnsi(text);
-	const chars = Array.from(plain);
-	const themeColors = THEMES[THEME] ?? THEMES.claude;
-	const { base, highlight } = themeColors;
-
-	return chars
-		.map((char, i) => {
-			if (char === " ") return " ";
-			let factor = uniformFactor;
-			if (wavePos !== null) {
-				const dist = Math.abs(i - wavePos);
-				if (dist < WAVE_RADIUS) {
-					const waveFactor = 0.5 * (1 + Math.cos((dist / WAVE_RADIUS) * Math.PI));
-					factor = Math.max(factor, waveFactor);
-				}
-			}
-			factor = Math.min(1, Math.max(0, factor));
-			const r = Math.round(base.r + (highlight.r - base.r) * factor);
-			const g = Math.round(base.g + (highlight.g - base.g) * factor);
-			const b = Math.round(base.b + (highlight.b - base.b) * factor);
-			return `\x1b[38;2;${r};${g};${b}m${char}\x1b[39m`;
-		})
-		.join("");
-}
-
 const PROMPT = "❯";
 const REPLY = "●";
 const ORANGE = "\x1b[38;2;217;119;87m";
 const DIM = "\x1b[2m";
 const RESET = "\x1b[0m";
-// ✱ rather than ✳, which Windows Terminal draws as a green emoji
-const SPINNER = ["·", "✢", "✱", "✶", "✻", "✽", "✻", "✶", "✱", "✢"].map((f) => `${ORANGE}${f}${RESET}`);
+const WORKING_MARK = `${ORANGE}✻${RESET}`;
+const SHIMMER_INTERVAL = 55;
+const WAVE_RADIUS = 2.5;
+const WAVE_STEP = 0.6;
+const PAUSE_STEPS = Math.round(1000 / SHIMMER_INTERVAL);
+const PULSE_STEPS = 14;
+
+function shimmerVerb(text: string, elapsed: number): string {
+	const chars = Array.from(text);
+	const sweep = Math.ceil((chars.length + 2 * WAVE_RADIUS) / WAVE_STEP);
+	const frame = Math.floor(elapsed / SHIMMER_INTERVAL) % (2 * sweep + 3 * PAUSE_STEPS + PULSE_STEPS);
+	const leftToRight = frame - sweep - PAUSE_STEPS;
+	const pulse = leftToRight - sweep - PAUSE_STEPS;
+	const position = frame < sweep ? chars.length + WAVE_RADIUS - frame * WAVE_STEP
+		: leftToRight >= 0 && leftToRight < sweep ? -WAVE_RADIUS + leftToRight * WAVE_STEP : undefined;
+	const glow = pulse >= 0 && pulse < PULSE_STEPS ? 0.45 * Math.sin(Math.PI * pulse / PULSE_STEPS) : 0;
+	return chars.map((char, index) => {
+		const distance = position === undefined ? Infinity : Math.abs(index - position);
+		const factor = distance < WAVE_RADIUS ? (1 + Math.cos(Math.PI * distance / WAVE_RADIUS)) / 2 : glow;
+		if (char === " ") return char;
+		return `\x1b[38;2;${Math.round(217 + 38 * factor)};${Math.round(119 + 131 * factor)};${Math.round(87 + 155 * factor)}m${char}`;
+	}).join("");
+}
+
 const SPINNER_VERBS = [
 	"Accomplishing",
 	"Actioning",
@@ -334,38 +298,15 @@ export default function (pi: ExtensionAPI) {
 	let streamed = 0;
 	let thinkingVerb = randomVerb();
 	let currentVerb = thinkingVerb;
-	let lastVerbChange = 0;
-	type ShimmerPhase =
-		| "wave_rtl"
-		| "pause_after_rtl"
-		| "wave_ltr"
-		| "pause_after_ltr"
-		| "pulse_all"
-		| "pause_after_pulse";
-	let shimmerPhase: ShimmerPhase = "wave_rtl";
-	let wavePos = 0;
-	let pauseCount = 0;
-	let pulseStep = 0;
-	let shimmerTimer: ReturnType<typeof setInterval> | undefined;
-	let verbTimer: ReturnType<typeof setInterval> | undefined;
-
-	const resetShimmer = (text: string) => {
-		const plainLength = Array.from(stripAnsi(text)).length;
-		shimmerPhase = "wave_rtl";
-		wavePos = plainLength + WAVE_RADIUS;
-		pauseCount = 0;
-		pulseStep = 0;
-	};
-
-	const stopTimers = () => {
-		if (shimmerTimer) {
-			clearInterval(shimmerTimer);
-			shimmerTimer = undefined;
-		}
-		if (verbTimer) {
-			clearInterval(verbTimer);
-			verbTimer = undefined;
-		}
+	let workingTimer: ReturnType<typeof setInterval> | undefined;
+	let lastRendered = "";
+	let statsSecond = -1;
+	let stats = "";
+	let displayedVerb = "";
+	let verbStarted = 0;
+	const stopTimer = () => {
+		clearInterval(workingTimer);
+		workingTimer = undefined;
 	};
 
 	const fmtTokens = (n: number) => (n < 1000 ? `${n}` : `${(n / 1000).toFixed(1)}k`);
@@ -381,82 +322,21 @@ export default function (pi: ExtensionAPI) {
 		return `${m}m ${pad(s)}s`;
 	};
 	const show = (ctx: any) => {
-		const secs = Math.round((Date.now() - started) / 1000);
-		const stats = `(↓ ${fmtTokens(tokens + Math.round(streamed / 4))} tokens · ${fmtDuration(secs)})`;
-		let shimmerText: string;
-		if (shimmerPhase === "wave_rtl" || shimmerPhase === "wave_ltr") {
-			shimmerText = renderShimmer(`${currentVerb}…`, wavePos);
-		} else if (shimmerPhase === "pulse_all") {
-			const factor = PULSE_MAX_FACTOR * Math.sin((pulseStep / PULSE_STEPS) * Math.PI);
-			shimmerText = renderShimmer(`${currentVerb}…`, null, factor);
-		} else {
-			shimmerText = renderShimmer(`${currentVerb}…`, null, 0);
+		const now = Date.now();
+		const secs = Math.floor((now - started) / 1000);
+		if (statsSecond !== secs) {
+			statsSecond = secs;
+			stats = `(${fmtTokens(tokens + Math.round(streamed / 4))} tokens · ${fmtDuration(secs)})`;
 		}
-		ctx.ui.setWorkingMessage(`${shimmerText} ${DIM}${stats}${RESET}`);
-	};
-
-	const setVerb = (verb: string, ctx?: any) => {
-		if (currentVerb === verb) return;
-		currentVerb = verb;
-		lastVerbChange = Date.now();
-		if (ctx?.hasUI) show(ctx);
-	};
-
-	const advanceShimmer = (ctx: any) => {
-		const fullText = `${currentVerb}…`;
-		const plainLength = Array.from(stripAnsi(fullText)).length;
-
-		switch (shimmerPhase) {
-			case "wave_rtl": {
-				wavePos -= WAVE_STEP;
-				if (wavePos < -WAVE_RADIUS) {
-					shimmerPhase = "pause_after_rtl";
-					pauseCount = 0;
-				}
-				break;
-			}
-			case "pause_after_rtl": {
-				pauseCount++;
-				if (pauseCount >= PAUSE_STEPS) {
-					shimmerPhase = "wave_ltr";
-					wavePos = -WAVE_RADIUS;
-				}
-				break;
-			}
-			case "wave_ltr": {
-				wavePos += WAVE_STEP;
-				if (wavePos > plainLength + WAVE_RADIUS) {
-					shimmerPhase = "pause_after_ltr";
-					pauseCount = 0;
-				}
-				break;
-			}
-			case "pause_after_ltr": {
-				pauseCount++;
-				if (pauseCount >= PAUSE_STEPS) {
-					shimmerPhase = "pulse_all";
-					pulseStep = 0;
-				}
-				break;
-			}
-			case "pulse_all": {
-				pulseStep++;
-				if (pulseStep >= PULSE_STEPS) {
-					shimmerPhase = "pause_after_pulse";
-					pauseCount = 0;
-				}
-				break;
-			}
-			case "pause_after_pulse": {
-				pauseCount++;
-				if (pauseCount >= PAUSE_STEPS) {
-					shimmerPhase = "wave_rtl";
-					wavePos = plainLength + WAVE_RADIUS;
-				}
-				break;
-			}
+		if (displayedVerb !== currentVerb) {
+			displayedVerb = currentVerb;
+			verbStarted = now;
 		}
-		show(ctx);
+		// Animate the verb only; keep the stats unchanged between one-second ticks.
+		const line = `${shimmerVerb(`${displayedVerb}…`, now - verbStarted)}${RESET} ${DIM}${stats}${RESET}`;
+		if (line === lastRendered) return;
+		lastRendered = line;
+		ctx.ui.setWorkingMessage(line);
 	};
 	// Just the verb for tools that pi-polish draws as live rows, which already show what is running;
 	// other extensions' tools keep their name, since their rows may not
@@ -483,36 +363,29 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 	pi.on("session_start", async (_event, ctx) => {
-		if (ctx.hasUI) ctx.ui.setWorkingIndicator({ frames: SPINNER, intervalMs: 120 });
+		if (ctx.hasUI) ctx.ui.setWorkingIndicator({ frames: [WORKING_MARK] });
 	});
 	pi.on("agent_start", async (_event, ctx) => {
 		if (!ctx.hasUI) return;
 		showTurn(undefined);
 		started = Date.now();
-		lastVerbChange = started;
 		tokens = 0;
 		streamed = 0;
 		thinkingVerb = randomVerb();
 		currentVerb = thinkingVerb;
-		resetShimmer(`${currentVerb}…`);
-		stopTimers();
+		stopTimer();
+		lastRendered = "";
+		statsSecond = -1;
+		displayedVerb = "";
 		show(ctx);
-		shimmerTimer = setInterval(() => advanceShimmer(ctx), INTERVAL_MS);
-		verbTimer = setInterval(() => {
-			if (currentVerb === thinkingVerb && Date.now() - lastVerbChange >= VERB_INTERVAL_MS) {
-				thinkingVerb = randomVerb();
-				currentVerb = thinkingVerb;
-				lastVerbChange = Date.now();
-				show(ctx);
-			}
-		}, 1000);
+		workingTimer = setInterval(() => show(ctx), SHIMMER_INTERVAL);
 	});
 	pi.on("message_update", async (event, ctx) => {
 		if (!ctx.hasUI || event.message.role !== "assistant") return;
 		const parts = (event.message as any).content ?? [];
 		const last = parts[parts.length - 1];
-		const nextVerb = last?.type === "text" ? "Responding" : last?.type === "toolCall" ? "Preparing a tool call" : thinkingVerb;
-		setVerb(nextVerb, ctx);
+		// Keep the current label while tool arguments stream. Show the tool verb only on execution.
+		if (last?.type !== "toolCall") currentVerb = last?.type === "text" ? "Responding" : thinkingVerb;
 		streamed = parts.reduce((n: number, c: any) => n + (c.text?.length ?? c.thinking?.length ?? 0), 0);
 	});
 	pi.on("message_end", async (event) => {
@@ -522,14 +395,13 @@ export default function (pi: ExtensionAPI) {
 	});
 	pi.on("tool_execution_start", async (event, ctx) => {
 		if (!ctx.hasUI) return;
-		setVerb(toolPhase(event.toolName), ctx);
+		currentVerb = toolPhase(event.toolName);
 	});
-	pi.on("tool_execution_end", async (_event, ctx) => {
-		thinkingVerb = randomVerb();
-		setVerb(thinkingVerb, ctx);
+	pi.on("tool_execution_end", async () => {
+		currentVerb = thinkingVerb;
 	});
 	pi.on("agent_end", async (_event, ctx) => {
-		stopTimers();
+		stopTimer();
 		if (!ctx.hasUI) return;
 		ctx.ui.setWorkingMessage();
 		// How long the turn took and when it ended, until the next one starts
@@ -557,7 +429,7 @@ export default function (pi: ExtensionAPI) {
 		});
 	});
 	pi.on("session_shutdown", async (_event, ctx) => {
-		stopTimers();
+		stopTimer();
 		if (ctx?.hasUI) ctx.ui.setWorkingMessage();
 	});
 
