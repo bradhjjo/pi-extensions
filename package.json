@@ -1,20 +1,30 @@
 {
   "name": "pi-extensions",
   "version": "1.0.0",
-  "description": "Personal Pi extensions collection",
+  "description": "Personal Pi extensions: Claude Code-style chrome, folded tools, and colored diffs",
   "license": "MIT",
   "type": "module",
   "keywords": [
     "pi-package",
     "pi",
+    "pi-coding-agent",
     "extensions",
     "chrome",
-    "tui"
+    "tui",
+    "diff",
+    "syntax-highlighting"
   ],
   "pi": {
     "extensions": [
-      "./extensions/*.ts"
+      "./extensions/polish-chrome.ts",
+      "./extensions/tools.ts"
     ]
+  },
+  "dependencies": {
+    "diff": "9.0.0",
+    "shiki": "4.5.0",
+    "@shikijs/langs": "4.5.0",
+    "@shikijs/themes": "4.5.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

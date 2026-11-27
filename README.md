@@ -1,15 +1,21 @@
 # pi-extensions
 
-Personal Pi extensions collection.
+Personal all-in-one Pi extensions package.
 
-## Included Extensions
+## Features
 
-- **`polish-chrome.ts`**: Claude Code-style UI chrome for Pi
+- **Custom Claude Code-style UI Chrome (`polish-chrome.ts`)**:
   - Terracotta (`#D97757`) prompt (`❯`) and reply (`●`) accents
   - Smooth wave + pulse shimmer verbs while waiting
   - Custom spinner and responsive layout
+- **Tool Folding & Colored Diffs (`tools.ts`)**:
+  - Tool calls automatically fold into concise summaries
+  - Edits displayed with colored syntax-highlighted diffs
+  - Expand/collapse details via click or `Ctrl+O`
 
 ## Installation
+
+On any machine with Pi installed:
 
 ```bash
 pi install git:github.com/bradhjjo/pi-extensions
@@ -20,21 +26,14 @@ Or using HTTPS URL:
 pi install https://github.com/bradhjjo/pi-extensions
 ```
 
-## Using with `pi-polish`
+No manual `settings.json` tweaks needed! Pi will automatically clone the repository and install its dependencies (`shiki`, `diff`).
 
-If you are using [`pi-polish`](https://github.com/pringled/pi-extensions/tree/main/packages/pi-polish) for tool call folding and color diffs, make sure to disable its default `chrome.ts` in your `~/.pi/agent/settings.json`:
+## Updating
 
-```json
-{
-  "packages": [
-    {
-      "source": "npm:pi-polish",
-      "extensions": [
-        "extensions/*.ts",
-        "!extensions/chrome.ts"
-      ]
-    },
-    "git:github.com/bradhjjo/pi-extensions"
-  ]
-}
+```bash
+pi update --extensions
 ```
+
+## Credits
+
+`tools.ts` is based on [`pi-polish`](https://github.com/pringled/pi-extensions/tree/main/packages/pi-polish) by Thomas van Dongen ([MIT License](https://github.com/pringled/pi-extensions/blob/main/packages/pi-polish/LICENSE)).
