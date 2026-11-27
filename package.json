@@ -17,7 +17,8 @@
   "pi": {
     "extensions": [
       "./extensions/polish-chrome.ts",
-      "./extensions/tools.ts"
+      "./extensions/tools.ts",
+      "./extensions/compact-footer.ts"
     ]
   },
   "dependencies": {
