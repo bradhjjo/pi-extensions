@@ -14,7 +14,6 @@ Personal all-in-one Pi extensions package.
   - Expand/collapse details via click or `Ctrl+O`
 - **Compact Footer (`compact-footer.ts`)**:
   - Color-coded project, context usage, model, and thinking level
-  - Shows the five-hour Codex usage and reset countdown when Orca provides a matching local account snapshot; otherwise shows `5h —`
 
 ## Installation
 
